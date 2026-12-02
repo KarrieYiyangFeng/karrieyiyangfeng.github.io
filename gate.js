@@ -2,6 +2,7 @@ const form = document.querySelector('#portfolio-unlock');
 const password = document.querySelector('#password');
 const status = document.querySelector('#password-status');
 const button = form.querySelector('button');
+const shareError = 'The link could not open the portfolio. Reload to try the link again, or enter the password.';
 
 function activateSession(worker, key) {
   return new Promise((resolve, reject) => {
@@ -30,18 +31,42 @@ async function keyFromPassword(manifest) {
   );
 }
 
-async function keyFromShareToken(token) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid share token');
+async function loadAccessData(path, refresh) {
+  const url = refresh ? path + '?retry=' + Date.now() : path;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (!response.ok) throw new Error('Could not load portfolio access data');
+    return new Uint8Array(await response.arrayBuffer());
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function keyFromShareToken(token, refresh) {
   const bytes = Uint8Array.from(atob(token.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
   const wrappingKey = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['unwrapKey']);
-  const response = await fetch('/portfolio-data/share-key.bin', { cache: 'no-store' });
-  if (!response.ok) throw new Error('Could not load the share key');
-  const wrapped = new Uint8Array(await response.arrayBuffer());
+  const wrapped = await loadAccessData('/portfolio-data/share-key.bin', refresh);
   if (wrapped.byteLength !== 60) throw new Error('Invalid share key');
   return crypto.subtle.unwrapKey(
     'raw', wrapped.subarray(12), wrappingKey, { name: 'AES-GCM', iv: wrapped.subarray(0, 12) },
     { name: 'AES-GCM', length: 256 }, false, ['decrypt']
   );
+}
+
+async function openSession(getKey, refresh) {
+  const manifest = await loadAccessData('/portfolio-data/manifest.bin', refresh);
+  const key = await getKey(manifest, refresh);
+  const plaintext = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: manifest.subarray(16, 28) }, key, manifest.subarray(28)
+  );
+  const { files } = JSON.parse(new TextDecoder().decode(plaintext));
+
+  await navigator.serviceWorker.register('/portfolio-worker.js', { updateViaCache: 'none' });
+  const registration = await navigator.serviceWorker.ready;
+  await activateSession(registration.active, key);
+  return files;
 }
 
 async function unlock(getKey, shared = false) {
@@ -55,25 +80,20 @@ async function unlock(getKey, shared = false) {
       return;
     }
 
-    const response = await fetch('/portfolio-data/manifest.bin', { cache: 'no-cache' });
-    if (!response.ok) throw new Error('Could not load the portfolio');
-    const manifest = new Uint8Array(await response.arrayBuffer());
-    const key = await getKey(manifest);
-    const plaintext = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: manifest.subarray(16, 28) }, key, manifest.subarray(28)
-    );
-    const { files } = JSON.parse(new TextDecoder().decode(plaintext));
-
-    await navigator.serviceWorker.register('/portfolio-worker.js', { updateViaCache: 'none' });
-    const registration = await navigator.serviceWorker.ready;
-    await activateSession(registration.active, key);
+    let files;
+    try {
+      files = await openSession(getKey, false);
+    } catch (error) {
+      if (!shared) throw error;
+      files = await openSession(getKey, true);
+    }
 
     const path = decodeURIComponent(location.pathname);
     password.value = '';
     if (!shared && (path === '/' || Object.hasOwn(files, path))) location.reload();
     else location.replace('/');
   } catch (error) {
-    if (shared) status.textContent = 'This link could not open the portfolio. Enter the password to continue.';
+    if (shared) status.textContent = shareError;
     else if (error.name === 'OperationError') status.textContent = 'Incorrect password. Try again.';
     else status.textContent = 'The portfolio could not open. Please try again.';
     password.focus();
@@ -87,8 +107,22 @@ form.addEventListener('submit', (event) => {
   unlock(keyFromPassword);
 });
 
-if (location.hash.startsWith('#share=')) {
-  const token = location.hash.slice('#share='.length);
-  history.replaceState(null, '', location.pathname + location.search);
-  unlock(() => keyFromShareToken(token), true);
+function openSharedLink() {
+  let fragment = location.hash.slice(1);
+  try {
+    fragment = decodeURIComponent(fragment);
+  } catch {
+    // Treat a malformed percent escape as part of an invalid token.
+  }
+  const match = /^share\s*=\s*(.*)$/.exec(fragment.trim());
+  if (!match) return;
+  const token = match[1];
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    status.textContent = shareError;
+    return;
+  }
+  unlock((_, refresh) => keyFromShareToken(token, refresh), true);
 }
+
+window.addEventListener('hashchange', openSharedLink);
+openSharedLink();
