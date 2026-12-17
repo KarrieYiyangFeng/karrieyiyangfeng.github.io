@@ -29,6 +29,25 @@
     }
     form { display: grid; gap: .8rem; }
     p { margin: 0 0 .5rem; text-shadow: 0 1px 6px #323235; }
+    @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+      @supports (background-clip: text) or (-webkit-background-clip: text) {
+        .opening {
+          display: inline-block;
+          background: linear-gradient(105deg, #fff 41%, #333338 49%, #333338 51%, #fff 59%);
+          background-size: 260% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+          text-shadow: none;
+          filter: drop-shadow(0 1px 2px #323235);
+          animation: opening-shadow 1.8s linear infinite;
+        }
+        @keyframes opening-shadow {
+          from { background-position: 100% 0; }
+          to { background-position: 0% 0; }
+        }
+      }
+    }
     .password-field { position: relative; }
     input[type="password"] {
       width: 100%;
@@ -70,6 +89,6 @@
     </form>
   </main>
   <script src="/login-cursor.js" defer></script>
-  <script src="/gate.js?v=share-link-2" defer></script>
+  <script src="/gate.js?v=opening-shadow-1" defer></script>
 </body>
 </html>

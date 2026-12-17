@@ -72,7 +72,13 @@ async function openSession(getKey, refresh) {
 async function unlock(getKey, shared = false) {
   if (button.disabled) return;
   button.disabled = true;
-  status.textContent = shared ? 'Opening the portfolio…' : '';
+  status.textContent = '';
+  if (shared) {
+    const opening = document.createElement('span');
+    opening.className = 'opening';
+    opening.textContent = 'Opening the portfolio…';
+    status.append(opening);
+  }
 
   try {
     if (!globalThis.crypto?.subtle || !navigator.serviceWorker) {
